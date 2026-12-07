@@ -1,5 +1,5 @@
 """Interactive Retail Analytics Dashboard (Streamlit + Plotly)."""
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 import subprocess
 import sys
@@ -10,8 +10,21 @@ import plotly.graph_objects as go
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
-PROC = ROOT / "data" / "processed"
-REPORTS = ROOT / "reports"
+
+SOURCES = {
+    "Kaggle: Superstore (US Retail)": {
+        "id": "kaggle",
+        "currency": "$",
+        "channel_label": "Ship Mode",
+        "subtitle": "Kaggle Sample Superstore (US Retail, 2014–2017, 9,994 line items)",
+    },
+    "Synthetic: Indian Omnichannel": {
+        "id": "synthetic",
+        "currency": "₹",
+        "channel_label": "Channel",
+        "subtitle": "Simulated Indian Omnichannel Retail (2024–2026, 43,041 line items)",
+    },
+}
 
 PALETTE = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444"]
 SEGMENT_COLORS = {
@@ -124,14 +137,15 @@ def inject_styles() -> None:
     )
 
 
-def fmt_inr(value: float, decimals: int = 1) -> str:
-    """Format INR values cleanly in M, K, or units."""
+def fmt_money(value: float, cur: str, decimals: int = 1) -> str:
+    """Format monetary values cleanly in M, K, or units."""
     abs_v = abs(value)
+    sign = "-" if value < 0 else ""
     if abs_v >= 1e6:
-        return f"₹{value / 1e6:,.{decimals}f}M"
+        return f"{sign}{cur}{abs_v / 1e6:,.{decimals}f}M"
     if abs_v >= 1e3:
-        return f"₹{value / 1e3:,.{decimals}f}K"
-    return f"₹{value:,.0f}"
+        return f"{sign}{cur}{abs_v / 1e3:,.{decimals}f}K"
+    return f"{sign}{cur}{abs_v:,.0f}"
 
 
 def style_fig(fig: go.Figure, height: int = 380, legend_top: bool = False) -> go.Figure:
@@ -157,48 +171,65 @@ def style_fig(fig: go.Figure, height: int = 380, legend_top: bool = False) -> go
     return fig
 
 
+def ensure_pipeline_data(source_id: str) -> None:
+    """Run the analytics pipeline on first boot if processed files for source_id are missing."""
+    proc = ROOT / "data" / "processed" / source_id
+    required = [proc / "fact_sales.csv", proc / "customer_segments.csv", proc / "forecast.csv"]
+    if all(p.exists() for p in required):
+        return
+    with st.spinner(f"Initializing '{source_id}' dataset & ML models (~15–45s)..."):
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "run_pipeline.py"), "--source", source_id],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            st.error(f"Failed to initialize '{source_id}' pipeline data.")
+            st.code(res.stderr or res.stdout)
+            st.stop()
+
+
 @st.cache_data
-def load_data():
-    """Load processed fact, ML, SQL, and text report datasets."""
-    df = pd.read_csv(PROC / "fact_sales.csv", parse_dates=["order_date"])
+def load_data(source_id: str):
+    """Load processed fact, ML, SQL, and text report datasets for the chosen source."""
+    proc = ROOT / "data" / "processed" / source_id
+    rep = ROOT / "reports" / source_id
+
+    df = pd.read_csv(proc / "fact_sales.csv", parse_dates=["order_date"])
     if "region" not in df.columns:
-        region_map = {
-            "Bengaluru": "South", "Chennai": "South", "Hyderabad": "South",
-            "Mumbai": "West", "Pune": "West", "Ahmedabad": "West",
-            "Delhi": "North", "Kolkata": "East",
-        }
-        df["region"] = df["city"].map(region_map).fillna("Other")
+        df["region"] = "All"
     df["order_quarter"] = df["order_date"].dt.to_period("Q").astype(str)
     df["weekday"] = df["order_date"].dt.day_name()
     df["is_weekend"] = df["order_date"].dt.dayofweek >= 5
     df["is_discounted"] = df["discount_pct"] > 0
 
-    seg = pd.read_csv(PROC / "customer_segments.csv")
-    fc = pd.read_csv(PROC / "forecast.csv")
-    imp_path = PROC / "churn_importance.csv"
+    seg = pd.read_csv(proc / "customer_segments.csv")
+    fc = pd.read_csv(proc / "forecast.csv")
+    imp_path = proc / "churn_importance.csv"
     imp = pd.read_csv(imp_path) if imp_path.exists() else pd.DataFrame()
 
-    sql_dir = REPORTS / "sql_results"
+    sql_dir = rep / "sql_results"
     q4 = pd.read_csv(sql_dir / "q4.csv") if (sql_dir / "q4.csv").exists() else pd.DataFrame()
     q5 = pd.read_csv(sql_dir / "q5.csv") if (sql_dir / "q5.csv").exists() else pd.DataFrame()
     q6 = pd.read_csv(sql_dir / "q6.csv") if (sql_dir / "q6.csv").exists() else pd.DataFrame()
 
     texts = {}
     for key, fname in [("stats", "statistics_report.txt"), ("ml", "ml_report.txt"), ("clean", "cleaning_log.txt")]:
-        p = REPORTS / fname
+        p = rep / fname
         texts[key] = p.read_text(encoding="utf-8") if p.exists() else ""
 
     return df, seg, fc, imp, q4, q5, q6, texts
 
 
-def render_sidebar(df: pd.DataFrame):
+def render_sidebar(df: pd.DataFrame, channel_label: str):
     """Render sidebar filters and return active filter selections."""
-    st.sidebar.title("Filters")
+    st.sidebar.subheader("Filters")
     min_d, max_d = df["order_date"].min().date(), df["order_date"].max().date()
+    ytd_label = f"{max_d.year} YTD"
 
     preset = st.sidebar.radio(
         "Time window",
-        ["All time", "Last 12 months", "Last 6 months", "2026 YTD", "Custom"],
+        ["All time", "Last 12 months", "Last 6 months", ytd_label, "Custom"],
         horizontal=False,
     )
     if preset == "All time":
@@ -207,8 +238,8 @@ def render_sidebar(df: pd.DataFrame):
         default_range = (max(min_d, max_d - timedelta(days=365)), max_d)
     elif preset == "Last 6 months":
         default_range = (max(min_d, max_d - timedelta(days=180)), max_d)
-    elif preset == "2026 YTD":
-        default_range = (max(min_d, pd.Timestamp("2026-01-01").date()), max_d)
+    elif preset == ytd_label:
+        default_range = (max(min_d, date(max_d.year, 1, 1)), max_d)
     else:
         default_range = (min_d, max_d)
 
@@ -228,22 +259,30 @@ def render_sidebar(df: pd.DataFrame):
     regions = st.sidebar.multiselect("Region", all_regions, default=all_regions)
 
     avail_cities = sorted(df[df["region"].isin(regions)]["city"].unique()) if regions else sorted(df["city"].unique())
-    cities = st.sidebar.multiselect("City", avail_cities, default=avail_cities)
+    if len(avail_cities) > 25:
+        cities = st.sidebar.multiselect("City (optional, defaults to all)", avail_cities, default=[])
+        active_cities = cities if cities else avail_cities
+    else:
+        cities = st.sidebar.multiselect("City", avail_cities, default=avail_cities)
+        active_cities = cities
 
     all_cats = sorted(df["category"].unique())
     cats = st.sidebar.multiselect("Category", all_cats, default=all_cats)
 
     all_chans = sorted(df["channel"].unique())
-    chans = st.sidebar.multiselect("Channel", all_chans, default=all_chans)
+    chans = st.sidebar.multiselect(channel_label, all_chans, default=all_chans)
 
-    statuses = st.sidebar.multiselect(
-        "Order status (for revenue KPIs)",
-        ["Delivered", "Returned", "Cancelled"],
-        default=["Delivered"],
-        help="Revenue & profit metrics typically count Delivered orders only; include others to inspect gross demand.",
-    )
+    if df["status"].nunique() > 1:
+        statuses = st.sidebar.multiselect(
+            "Order status (for revenue KPIs)",
+            sorted(df["status"].unique()),
+            default=["Delivered"],
+            help="Revenue & profit metrics typically count Delivered orders only; include others to inspect gross demand.",
+        )
+    else:
+        statuses = sorted(df["status"].unique())
 
-    return d0, d1, regions, cities, cats, chans, statuses
+    return d0, d1, regions, active_cities, cats, chans, statuses
 
 
 def split_period_delta(frame: pd.DataFrame, d0, d1):
@@ -277,11 +316,10 @@ def split_period_delta(frame: pd.DataFrame, d0, d1):
         "margin_pp": a2["margin"] - a1["margin"],
         "orders_pct": 100 * (a2["orders"] - a1["orders"]) / a1["orders"] if a1["orders"] else None,
         "aov_pct": 100 * (a2["aov"] - a1["aov"]) / a1["aov"] if a1["aov"] else None,
-        "cust_pct": 100 * (a2["customers"] - a1["customers"]) / a1["customers"] if a1["customers"] else None,
     }
 
 
-def render_kpis(all_filtered: pd.DataFrame, active_df: pd.DataFrame, d0, d1) -> None:
+def render_kpis(all_filtered: pd.DataFrame, active_df: pd.DataFrame, d0, d1, cur: str) -> None:
     """Render top executive KPI cards with half-period deltas."""
     rev = active_df["net_revenue"].sum()
     prof = active_df["profit"].sum()
@@ -299,12 +337,12 @@ def render_kpis(all_filtered: pd.DataFrame, active_df: pd.DataFrame, d0, d1) -> 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric(
         "Net Revenue",
-        fmt_inr(rev),
+        fmt_money(rev, cur),
         delta=f"{deltas['rev_pct']:+.1f}% vs 1st half" if deltas and deltas["rev_pct"] is not None else None,
     )
     c2.metric(
         "Profit & Margin",
-        f"{fmt_inr(prof)} ({margin:.1f}%)",
+        f"{fmt_money(prof, cur)} ({margin:.1f}%)",
         delta=f"{deltas['margin_pp']:+.1f} pp margin" if deltas else None,
     )
     c3.metric(
@@ -314,18 +352,18 @@ def render_kpis(all_filtered: pd.DataFrame, active_df: pd.DataFrame, d0, d1) -> 
     )
     c4.metric(
         "Avg Order Value",
-        f"₹{aov:,.0f}",
+        f"{cur}{aov:,.0f}",
         delta=f"{deltas['aov_pct']:+.1f}% vs 1st half" if deltas and deltas["aov_pct"] is not None else None,
     )
     c5.metric(
         "Active Customers",
         f"{custs:,}",
-        delta=f"{fulfillment:.1f}% delivered rate",
+        delta=f"{fulfillment:.1f}% delivered rate" if all_filtered["status"].nunique() > 1 else f"{active_df['quantity'].sum():,} units sold",
         delta_color="off",
     )
 
 
-def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame) -> None:
+def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame, cur: str, channel_label: str) -> None:
     """Render Revenue & Trends tab."""
     col_ctrl, col_metric = st.columns([1, 2])
     granularity = col_ctrl.radio("Granularity", ["Monthly", "Quarterly"], horizontal=True)
@@ -343,7 +381,6 @@ def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame) -> No
         .sort_values(time_col)
     )
     trend["margin_pct"] = 100 * trend["profit"] / trend["net_revenue"]
-    trend["mom_pct"] = trend["net_revenue"].pct_change() * 100
 
     left, right = st.columns([2, 1])
     with left:
@@ -363,7 +400,7 @@ def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame) -> No
                     name="Profit", marker_color="#10B981", opacity=0.75,
                 )
             )
-            fig.update_layout(title=f"{granularity} Net Revenue & Profit (₹)", yaxis_title="₹", barmode="overlay")
+            fig.update_layout(title=f"{granularity} Net Revenue & Profit ({cur})", yaxis_title=cur, barmode="overlay")
             st.plotly_chart(style_fig(fig, height=380, legend_top=True), width="stretch")
         elif metric_choice == "Margin %":
             fig = px.line(
@@ -386,32 +423,47 @@ def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame) -> No
         ch = active_df.groupby("channel")["net_revenue"].sum().reset_index().sort_values("net_revenue", ascending=False)
         fig_pie = px.pie(
             ch, names="channel", values="net_revenue", hole=0.52,
-            title="Revenue Share by Channel", color_discrete_sequence=PALETTE,
+            title=f"Revenue Share by {channel_label}", color_discrete_sequence=PALETTE,
         )
         fig_pie.update_traces(textposition="inside", textinfo="percent+label")
         st.plotly_chart(style_fig(fig_pie, height=380), width="stretch")
 
     c_a, c_b = st.columns(2)
     with c_a:
-        status_ch = (
-            all_filtered.drop_duplicates("order_id")
-            .groupby(["channel", "status"])
-            .size()
-            .reset_index(name="orders")
-        )
-        status_ch["share_pct"] = 100 * status_ch["orders"] / status_ch.groupby("channel")["orders"].transform("sum")
-        fig_st = px.bar(
-            status_ch, x="channel", y="share_pct", color="status",
-            title="Order Fulfillment Health by Channel (%)",
-            labels={"share_pct": "Share (%)", "channel": ""},
-            color_discrete_map=STATUS_COLORS, barmode="stack",
-        )
-        st.plotly_chart(style_fig(fig_st, height=340, legend_top=True), width="stretch")
+        if all_filtered["status"].nunique() > 1:
+            status_ch = (
+                all_filtered.drop_duplicates("order_id")
+                .groupby(["channel", "status"])
+                .size()
+                .reset_index(name="orders")
+            )
+            status_ch["share_pct"] = 100 * status_ch["orders"] / status_ch.groupby("channel")["orders"].transform("sum")
+            fig_st = px.bar(
+                status_ch, x="channel", y="share_pct", color="status",
+                title=f"Order Fulfillment Health by {channel_label} (%)",
+                labels={"share_pct": "Share (%)", "channel": ""},
+                color_discrete_map=STATUS_COLORS, barmode="stack",
+            )
+            st.plotly_chart(style_fig(fig_st, height=340, legend_top=True), width="stretch")
+        else:
+            seg_rev = (
+                active_df.groupby("gender")
+                .agg(revenue=("net_revenue", "sum"), profit=("profit", "sum"))
+                .reset_index()
+                .sort_values("revenue", ascending=False)
+            )
+            fig_seg_rev = px.bar(
+                seg_rev, x="gender", y=["revenue", "profit"], barmode="group",
+                title=f"Revenue & Profit by Buyer Segment ({cur})",
+                labels={"value": cur, "gender": "", "variable": "Metric"},
+                color_discrete_sequence=["#2563EB", "#10B981"],
+            )
+            st.plotly_chart(style_fig(fig_seg_rev, height=340, legend_top=True), width="stretch")
 
     with c_b:
         order_lvl = (
             active_df.groupby("order_id")
-            .agg(rev=("net_revenue", "sum"), discounted=("is_discounted", "first"), weekend=("is_weekend", "first"))
+            .agg(rev=("net_revenue", "sum"), discounted=("is_discounted", "first"))
         )
         disc_comp = (
             order_lvl.groupby("discounted")
@@ -421,16 +473,16 @@ def render_trends_tab(all_filtered: pd.DataFrame, active_df: pd.DataFrame) -> No
         disc_comp["Pricing"] = disc_comp["discounted"].map({True: "Discounted (>0%)", False: "Full Price (0%)"})
         fig_disc = px.bar(
             disc_comp, x="Pricing", y="avg_order_value", color="Pricing",
-            text=disc_comp["avg_order_value"].map(lambda v: f"₹{v:,.0f}"),
+            text=disc_comp["avg_order_value"].map(lambda v: f"{cur}{v:,.0f}"),
             title="Discounted vs Full-Price Average Order Value",
-            labels={"avg_order_value": "Avg Order Value (₹)", "Pricing": ""},
+            labels={"avg_order_value": f"Avg Order Value ({cur})", "Pricing": ""},
             color_discrete_sequence=["#0EA5E9", "#F59E0B"],
         )
         fig_disc.update_traces(textposition="outside", showlegend=False)
         st.plotly_chart(style_fig(fig_disc, height=340), width="stretch")
 
 
-def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame) -> None:
+def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame, cur: str) -> None:
     """Render Products, Categories & Regions tab."""
     cat = (
         active_df.groupby("category")
@@ -444,8 +496,8 @@ def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame) -> No
     with c1:
         fig_cat = px.bar(
             cat, x="category", y=["revenue", "profit"], barmode="group",
-            title="Revenue vs Profit by Category (₹)",
-            labels={"value": "₹", "category": "", "variable": "Metric"},
+            title=f"Revenue vs Profit by Category ({cur})",
+            labels={"value": cur, "category": "", "variable": "Metric"},
             color_discrete_sequence=["#2563EB", "#10B981"],
         )
         st.plotly_chart(style_fig(fig_cat, height=370, legend_top=True), width="stretch")
@@ -455,26 +507,44 @@ def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame) -> No
             active_df.groupby(["region", "city"])
             .agg(revenue=("net_revenue", "sum"), profit=("profit", "sum"))
             .reset_index()
+            .nlargest(12, "revenue")
             .sort_values("revenue", ascending=True)
         )
         ct["margin_pct"] = 100 * ct["profit"] / ct["revenue"]
         fig_city = px.bar(
             ct, x="revenue", y="city", color="region", orientation="h",
-            title="Revenue by City & Region (₹)",
-            labels={"revenue": "Net Revenue (₹)", "city": ""},
+            title=f"Top Cities by Revenue & Region ({cur})",
+            labels={"revenue": f"Net Revenue ({cur})", "city": ""},
             color_discrete_sequence=PALETTE,
             hover_data={"margin_pct": ":.1f"},
         )
         st.plotly_chart(style_fig(fig_city, height=370, legend_top=True), width="stretch")
 
-    st.subheader("SKU Performance Explorer")
+    if "sub_category" in active_df.columns and active_df["sub_category"].notna().any():
+        sub = (
+            active_df.groupby("sub_category")
+            .agg(revenue=("net_revenue", "sum"), profit=("profit", "sum"))
+            .reset_index()
+            .sort_values("profit", ascending=True)
+        )
+        fig_sub = px.bar(
+            sub, x="profit", y="sub_category", orientation="h",
+            color=sub["profit"] >= 0,
+            color_discrete_map={True: "#10B981", False: "#EF4444"},
+            title=f"Profit by Sub-Category ({cur}) — Spotting Margin Drags",
+            labels={"profit": f"Profit ({cur})", "sub_category": ""},
+        )
+        fig_sub.update_layout(showlegend=False)
+        st.plotly_chart(style_fig(fig_sub, height=420), width="stretch")
+
+    st.subheader("SKU / Product Performance Explorer")
     f1, f2 = st.columns([1, 2])
-    sel_cat = f1.selectbox("Filter SKU table by category", ["All Categories"] + sorted(active_df["category"].unique()))
-    sku_query = f2.text_input("Search SKU code (e.g., ELE-00)", value="").strip().upper()
+    sel_cat = f1.selectbox("Filter products by category", ["All Categories"] + sorted(active_df["category"].unique()))
+    sku_query = f2.text_input("Search Product / SKU name", value="").strip().upper()
 
     sku_df = active_df if sel_cat == "All Categories" else active_df[active_df["category"] == sel_cat]
     if sku_query:
-        sku_df = sku_df[sku_df["sku"].str.contains(sku_query, na=False)]
+        sku_df = sku_df[sku_df["sku"].str.upper().str.contains(sku_query, na=False)]
 
     top_skus = (
         sku_df.groupby(["sku", "category"])
@@ -493,7 +563,7 @@ def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame) -> No
     with t_left:
         st.dataframe(
             top_skus.head(15).style.format(
-                {"net_revenue": "₹{:,.0f}", "profit": "₹{:,.0f}", "margin_pct": "{:.1f}%", "units": "{:,}", "orders": "{:,}"}
+                {"net_revenue": f"{cur}{{:,.0f}}", "profit": f"{cur}{{:,.0f}}", "margin_pct": "{:.1f}%", "units": "{:,}", "orders": "{:,}"}
             ),
             width="stretch",
             hide_index=True,
@@ -511,7 +581,7 @@ def render_products_regions_tab(active_df: pd.DataFrame, q6: pd.DataFrame) -> No
             st.plotly_chart(style_fig(fig_pair, height=340), width="stretch")
 
 
-def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, cities: list) -> None:
+def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, cities: list, cur: str) -> None:
     """Render Customer Intelligence (RFM & Churn) tab responding to geography filters."""
     seg_f = seg.copy()
     if "region" in seg_f.columns and regions:
@@ -530,8 +600,6 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
             avg_recency=("recency", "mean"),
             avg_frequency=("frequency", "mean"),
             avg_spend=("monetary", "mean"),
-            total_spend=("monetary", "sum"),
-            avg_churn=("churn_prob", "mean") if "churn_prob" in seg_f.columns else ("recency", "mean"),
         )
         .reset_index()
         .sort_values("avg_spend", ascending=False)
@@ -542,7 +610,7 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
     champ_pct = 100 * champ["customers"].sum() / len(seg_f) if len(seg_f) else 0.0
     k1.metric("Segmented Customers", f"{len(seg_f):,}")
     k2.metric("Champions Share", f"{champ_pct:.1f}%", delta="Highest LTV cohort", delta_color="off")
-    k3.metric("Avg Customer Spend", fmt_inr(seg_f["monetary"].mean()))
+    k3.metric("Avg Customer Spend", fmt_money(seg_f["monetary"].mean(), cur))
     if "churn_prob" in seg_f.columns:
         high_risk = int((seg_f["churn_prob"] >= 0.60).sum())
         k4.metric("High Churn Risk (≥60%)", f"{high_risk:,}", delta=f"{100*high_risk/len(seg_f):.1f}% of base", delta_color="inverse")
@@ -567,7 +635,7 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
             seg_f, x="frequency", y="monetary", color="segment", symbol="segment",
             log_x=True, log_y=True, opacity=0.72,
             title="RFM Value Map (Frequency vs Lifetime Spend)",
-            labels={"frequency": "Orders (log)", "monetary": "Spend ₹ (log)"},
+            labels={"frequency": "Orders (log)", "monetary": f"Spend {cur} (log)"},
             color_discrete_map=SEGMENT_COLORS,
             hover_data=hover_cols,
         )
@@ -582,7 +650,7 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
                 imp_sorted = imp.sort_values(val_col, ascending=True)
                 fig_imp = px.bar(
                     imp_sorted, x=val_col, y=imp_col, orientation="h",
-                    title="Churn Drivers (Random Forest Feature Importance)",
+                    title="Churn Drivers (Random Forest Importance)",
                     labels={val_col: "Importance", imp_col: "Feature"},
                     color_discrete_sequence=["#2563EB"],
                 )
@@ -597,7 +665,7 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
                     .head(25)
                 )
                 st.dataframe(
-                    watchlist.style.format({"monetary": "₹{:,.0f}", "churn_prob": "{:.1%}"}),
+                    watchlist.style.format({"monetary": f"{cur}{{:,.0f}}", "churn_prob": "{:.1%}"}),
                     width="stretch",
                     hide_index=True,
                 )
@@ -609,11 +677,12 @@ def render_customers_tab(seg: pd.DataFrame, imp: pd.DataFrame, regions: list, ci
                 )
 
 
-def render_forecast_tab(df: pd.DataFrame, fc: pd.DataFrame) -> None:
+def render_forecast_tab(df: pd.DataFrame, fc: pd.DataFrame, cur: str) -> None:
     """Render Forecast & What-If Simulator tab."""
+    ok_df = df[df["status"] == "Delivered"]
+    base_margin = round(100 * ok_df["profit"].sum() / ok_df["net_revenue"].sum(), 1) if not ok_df.empty else 15.0
     hist = (
-        df[df["status"] == "Delivered"]
-        .groupby("order_month")["net_revenue"]
+        ok_df.groupby("order_month")["net_revenue"]
         .sum()
         .reset_index()
         .sort_values("order_month")
@@ -624,15 +693,15 @@ def render_forecast_tab(df: pd.DataFrame, fc: pd.DataFrame) -> None:
     with s2:
         st.subheader("What-If Scenario")
         growth_adj = st.slider("Demand / conversion uplift (%)", -20, 30, 0, step=1)
-        margin_pct = st.slider("Target profit margin (%)", 15.0, 35.0, 22.2, step=0.2)
+        margin_pct = st.slider("Target profit margin (%)", 5.0, 35.0, float(min(35.0, max(5.0, base_margin))), step=0.2)
 
         fc_sim = fc.copy()
         factor = 1 + growth_adj / 100.0
         fc_sim["adj_revenue"] = fc_sim["forecast_revenue"] * factor
         fc_sim["est_profit"] = fc_sim["adj_revenue"] * (margin_pct / 100.0)
 
-        st.metric("Projected 6-Mo Revenue", fmt_inr(fc_sim["adj_revenue"].sum()), delta=f"{growth_adj:+d}% scenario" if growth_adj else "Baseline")
-        st.metric("Projected 6-Mo Profit", fmt_inr(fc_sim["est_profit"].sum()), delta=f"{margin_pct:.1f}% margin", delta_color="off")
+        st.metric("Projected 6-Mo Revenue", fmt_money(fc_sim["adj_revenue"].sum(), cur), delta=f"{growth_adj:+d}% scenario" if growth_adj else "Baseline")
+        st.metric("Projected 6-Mo Profit", fmt_money(fc_sim["est_profit"].sum(), cur), delta=f"{margin_pct:.1f}% margin", delta_color="off")
         if mape is not None:
             st.caption(f"Holt-Winters 6-month hold-out MAPE: **{mape:.1f}%**")
 
@@ -671,7 +740,7 @@ def render_forecast_tab(df: pd.DataFrame, fc: pd.DataFrame) -> None:
                 line=dict(color="#0EA5E9", width=3, dash="dash"),
             )
         )
-        fig.update_layout(title="6-Month Revenue Forecast (Holt-Winters Seasonal)", yaxis_title="Net Revenue (₹)")
+        fig.update_layout(title="6-Month Revenue Forecast (Holt-Winters Seasonal)", yaxis_title=f"Net Revenue ({cur})")
         st.plotly_chart(style_fig(fig, height=400, legend_top=True), width="stretch")
 
     st.subheader("Monthly Forecast Breakdown")
@@ -679,22 +748,55 @@ def render_forecast_tab(df: pd.DataFrame, fc: pd.DataFrame) -> None:
         columns={"month": "Month", "forecast_revenue": "Baseline Forecast", "adj_revenue": "Scenario Revenue", "est_profit": "Est. Profit"}
     )
     st.dataframe(
-        tbl.style.format({"Baseline Forecast": "₹{:,.0f}", "Scenario Revenue": "₹{:,.0f}", "Est. Profit": "₹{:,.0f}"}),
+        tbl.style.format({"Baseline Forecast": f"{cur}{{:,.0f}}", "Scenario Revenue": f"{cur}{{:,.0f}}", "Est. Profit": f"{cur}{{:,.0f}}"}),
         width="stretch",
         hide_index=True,
     )
 
 
-def render_insights_tab(q4: pd.DataFrame, q5: pd.DataFrame, texts: dict) -> None:
+def render_insights_tab(source_id: str, q4: pd.DataFrame, q5: pd.DataFrame, texts: dict) -> None:
     """Render Statistical Findings, SQL Cohorts, and Reports tab."""
     st.subheader("Key Analytical Findings")
+    pareto_text = "Top high-value customers drive 80% of total revenue."
+    if not q5.empty:
+        c80 = int(q5["customers_for_80pct"].iloc[0])
+        tot = int(q5["total_customers"].iloc[0])
+        pareto_text = f"<b>{c80:,}</b> of <b>{tot:,}</b> customers ({100*c80/tot:.1f}%) generate <b>80%</b> of net revenue."
+
     c1, c2 = st.columns(2)
-    with c1:
-        st.markdown(
+    if source_id == "kaggle":
+        c1.markdown(
+            """
+            <div class="insight-card">
+              <h4>🏷️ Discounts & Profitability (Welch t-test & OLS)</h4>
+              <p>Discounted orders average lower net order value ($430 vs $490; p = 0.028). In OLS regression (R² = 0.320), each 1% discount associates with ~0.93% lower log order revenue, and steep discounts drive negative profit in Furniture sub-categories like Tables.</p>
+            </div>
+            <div class="insight-card">
+              <h4>📦 Shipping Mode Consistency (ANOVA)</h4>
+              <p>Order values do not differ significantly across Standard, Second, First Class, and Same Day shipping modes (ANOVA F = 1.21, p = 0.31), indicating shipping tier is not driven purely by basket size.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        c2.markdown(
+            f"""
+            <div class="insight-card">
+              <h4>🎯 Revenue Concentration (SQL Pareto Query)</h4>
+              <p>{pareto_text} Focusing retention offers on Champions and Promising segments protects the core US revenue base.</p>
+            </div>
+            <div class="insight-card">
+              <h4>🔁 Repeat Purchase Drivers (RFM & Churn)</h4>
+              <p>Lifetime spend, average discount, and customer tenure are the top signals in the 90-day churn model across 793 repeat US Superstore buyers.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        c1.markdown(
             """
             <div class="insight-card">
               <h4>🏷️ Discounts & Order Value (Welch t-test & OLS)</h4>
-              <p>Discounted orders average lower net order value (₹9,596) than full-price orders (₹11,241; p &lt; 0.001). Controlling for item count and channel in OLS, each 1% discount associates with ~1.2% lower order revenue.</p>
+              <p>Discounted orders average lower net order value (₹9,596) than full-price orders (₹11,241; p &lt; 0.001). Controlling for item count and channel in OLS (R² = 0.257), each 1% discount associates with ~1.2% lower order revenue.</p>
             </div>
             <div class="insight-card">
               <h4>🚚 Channel Fulfillment Consistency (Chi-Square & ANOVA)</h4>
@@ -703,13 +805,7 @@ def render_insights_tab(q4: pd.DataFrame, q5: pd.DataFrame, texts: dict) -> None
             """,
             unsafe_allow_html=True,
         )
-    with c2:
-        pareto_text = "Top high-value customers drive 80% of total revenue."
-        if not q5.empty:
-            c80 = int(q5["customers_for_80pct"].iloc[0])
-            tot = int(q5["total_customers"].iloc[0])
-            pareto_text = f"<b>{c80:,}</b> of <b>{tot:,}</b> customers ({100*c80/tot:.1f}%) generate <b>80%</b> of net revenue."
-        st.markdown(
+        c2.markdown(
             f"""
             <div class="insight-card">
               <h4>🎯 Revenue Concentration (SQL Pareto Query)</h4>
@@ -727,8 +823,8 @@ def render_insights_tab(q4: pd.DataFrame, q5: pd.DataFrame, texts: dict) -> None
         fig_coh = px.bar(
             q4, x="cohort_month", y="retention_pct",
             text=q4["retention_pct"].map(lambda v: f"{v:.1f}%"),
-            title="Signup Cohort Repeat Retention Rate (%)",
-            labels={"cohort_month": "Signup Cohort", "retention_pct": "Retained in Later Months (%)"},
+            title="Acquisition Cohort Repeat Retention Rate (%)",
+            labels={"cohort_month": "First-Purchase / Signup Cohort", "retention_pct": "Retained in Later Months (%)"},
             color_discrete_sequence=["#10B981"],
         )
         fig_coh.update_traces(textposition="outside")
@@ -736,32 +832,26 @@ def render_insights_tab(q4: pd.DataFrame, q5: pd.DataFrame, texts: dict) -> None
 
     e1, e2, e3 = st.columns(3)
     with e1.expander("View Statistics Report"):
-        st.code(texts["stats"] or "Run stage 05_statistics.py to generate.", language="text")
+        st.code(texts["stats"] or "Run statistics stage to generate.", language="text")
     with e2.expander("View ML Report"):
-        st.code(texts["ml"] or "Run stage 06_machine_learning.py to generate.", language="text")
+        st.code(texts["ml"] or "Run ML stage to generate.", language="text")
     with e3.expander("View Data Cleaning Log"):
-        st.code(texts["clean"] or "Run stage 02_clean_etl.py to generate.", language="text")
-
-
-def ensure_pipeline_data() -> None:
-    """Run the analytics pipeline on first cloud boot when processed files are missing."""
-    required = [PROC / "fact_sales.csv", PROC / "customer_segments.csv", PROC / "forecast.csv"]
-    if all(p.exists() for p in required):
-        return
-    with st.spinner("First-time cloud setup: generating retail dataset & ML forecasts (~1 min)..."):
-        res = subprocess.run([sys.executable, str(ROOT / "run_pipeline.py")], capture_output=True, text=True)
-        if res.returncode != 0:
-            st.error("Failed to initialize pipeline data.")
-            st.code(res.stderr or res.stdout)
-            st.stop()
+        st.code(texts["clean"] or "Run ETL stage to generate.", language="text")
 
 
 def main() -> None:
     inject_styles()
-    ensure_pipeline_data()
-    df, seg, fc, imp, q4, q5, q6, texts = load_data()
+    st.sidebar.title("Data & Filters")
+    selected_label = st.sidebar.selectbox("Dataset source", list(SOURCES.keys()), index=0)
+    src_cfg = SOURCES[selected_label]
+    source_id = src_cfg["id"]
+    cur = src_cfg["currency"]
+    channel_label = src_cfg["channel_label"]
 
-    d0, d1, regions, cities, cats, chans, statuses = render_sidebar(df)
+    ensure_pipeline_data(source_id)
+    df, seg, fc, imp, q4, q5, q6, texts = load_data(source_id)
+
+    d0, d1, regions, cities, cats, chans, statuses = render_sidebar(df, channel_label)
 
     base_mask = (
         df["region"].isin(regions)
@@ -779,7 +869,7 @@ def main() -> None:
         <div class="hero-banner">
           <h1 class="hero-title">Retail Analytics Executive Hub</h1>
           <p class="hero-subtitle">
-            Omnichannel performance, RFM customer intelligence, statistical testing &amp; 6-month forecasting
+            {src_cfg["subtitle"]}
             &nbsp;•&nbsp; <strong>{d0}</strong> to <strong>{d1}</strong>
             &nbsp;•&nbsp; <strong>{len(active_df):,}</strong> matching line items
           </p>
@@ -792,7 +882,7 @@ def main() -> None:
         st.warning("No records match the current sidebar filters. Adjust your filters to restore charts.")
         st.stop()
 
-    render_kpis(all_filtered, active_df, d0, d1)
+    render_kpis(all_filtered, active_df, d0, d1, cur)
 
     tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
@@ -804,31 +894,31 @@ def main() -> None:
         ]
     )
     with tab1:
-        render_trends_tab(all_filtered, active_df)
+        render_trends_tab(all_filtered, active_df, cur, channel_label)
     with tab2:
-        render_products_regions_tab(active_df, q6)
+        render_products_regions_tab(active_df, q6, cur)
     with tab3:
-        render_customers_tab(seg, imp, regions, cities)
+        render_customers_tab(seg, imp, regions, cities, cur)
     with tab4:
-        render_forecast_tab(df, fc)
+        render_forecast_tab(df, fc, cur)
     with tab5:
-        render_insights_tab(q4, q5, texts)
+        render_insights_tab(source_id, q4, q5, texts)
 
     st.sidebar.divider()
     st.sidebar.subheader("Exports")
     st.sidebar.download_button(
         "Download filtered sales (CSV)",
         active_df.to_csv(index=False),
-        "filtered_sales.csv",
+        f"{source_id}_filtered_sales.csv",
         mime="text/csv",
         width="stretch",
     )
-    xlsx_path = REPORTS / "retail_report.xlsx"
+    xlsx_path = ROOT / "reports" / source_id / "retail_report.xlsx"
     if xlsx_path.exists():
         st.sidebar.download_button(
             "Download Excel executive report",
             xlsx_path.read_bytes(),
-            "retail_report.xlsx",
+            f"{source_id}_retail_report.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             width="stretch",
         )

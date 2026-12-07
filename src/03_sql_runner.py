@@ -3,14 +3,16 @@ from pathlib import Path
 import sqlite3
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-out = ROOT / "reports" / "sql_results"
+from paths import ROOT, get_source_config
+
+_, proc_dir, rep_dir, _ = get_source_config()
+out = rep_dir / "sql_results"
 out.mkdir(parents=True, exist_ok=True)
 
 text = (ROOT / "sql" / "analysis_queries.sql").read_text()
 queries = [q.strip() for q in text.split(";") if "SELECT" in q.upper()]
 
-with sqlite3.connect(ROOT / "data" / "processed" / "retail.db") as con:
+with sqlite3.connect(proc_dir / "retail.db") as con:
     for n, q in enumerate(queries, 1):
         df = pd.read_sql_query(q, con)
         df.to_csv(out / f"q{n}.csv", index=False)

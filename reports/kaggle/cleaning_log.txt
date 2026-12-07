@@ -1,0 +1,3 @@
+source: Kaggle (vivek468/superstore-dataset-final), raw rows: 9,994
+superstore: dropped 0 rows with non-positive quantity
+loaded: 793 customers | 1,862 products | 5,009 orders | 9,994 fact rows

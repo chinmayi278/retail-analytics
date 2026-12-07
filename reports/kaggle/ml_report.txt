@@ -1,0 +1,34 @@
+RFM/KMeans: best k=4 (silhouette 0.255)
+         customers  recency  frequency  monetary      segment
+cluster                                                      
+0              201     20.0        6.8    2706.4    Promising
+1               84    323.4        2.6     436.5  Hibernating
+2              246     98.4        8.7    4839.3    Champions
+3              262    235.9        4.9    2007.9      At risk
+
+CHURN: base rate 45.4% | AUC logistic=0.398  random-forest=0.448
+              precision    recall  f1-score   support
+
+           0       0.52      0.55      0.53       108
+           1       0.42      0.39      0.40        90
+
+    accuracy                           0.47       198
+   macro avg       0.47      0.47      0.47       198
+weighted avg       0.47      0.47      0.47       198
+
+Feature importance:
+n_categories    0.041
+frequency       0.112
+recency         0.193
+tenure_days     0.204
+avg_discount    0.221
+monetary        0.230
+
+FORECAST: Holt-Winters hold-out MAPE (last 6 months) = 15.6%
+2018-01-01    49694.0
+2018-02-01    41834.0
+2018-03-01    74876.0
+2018-04-01    61538.0
+2018-05-01    68505.0
+2018-06-01    65398.0
+Freq: MS

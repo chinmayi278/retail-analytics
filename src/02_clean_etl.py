@@ -4,8 +4,10 @@ import sqlite3
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-RAW, PROC = ROOT / "data" / "raw", ROOT / "data" / "processed"
+from paths import ROOT, get_source_config
+
+_, PROC, REP, _ = get_source_config(["--source", "synthetic"])
+RAW = ROOT / "data" / "raw"
 PROC.mkdir(parents=True, exist_ok=True)
 
 customers = pd.read_csv(RAW / "customers.csv", parse_dates=["signup_date"])
@@ -72,7 +74,7 @@ with sqlite3.connect(db) as con:
     con.execute("CREATE INDEX ix_o_cust ON fact_orders(customer_id)")
     con.execute("CREATE INDEX ix_i_order ON fact_order_items(order_id)")
 
-(ROOT / "reports").mkdir(parents=True, exist_ok=True)
-(ROOT / "reports" / "cleaning_log.txt").write_text("\n".join(log), encoding="utf-8")
+REP.mkdir(parents=True, exist_ok=True)
+(REP / "cleaning_log.txt").write_text("\n".join(log), encoding="utf-8")
 print("\n".join(log))
 print(f"fact rows: {len(fact):,}  | warehouse: {db.name}")

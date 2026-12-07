@@ -1,0 +1,6 @@
+channel,orders,return_rate_pct,cancel_rate_pct
+Web,8667,7.12,4.38
+App,7629,6.92,4.98
+Store,6124,7.56,4.75
+Marketplace,2520,7.38,4.33
+Unknown,60,5.0,6.67

@@ -8,4 +8,5 @@ seaborn
 plotly
 streamlit
 openpyxl
+kagglehub
 jupyter

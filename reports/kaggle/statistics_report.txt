@@ -1,0 +1,18 @@
+T-TEST discounted vs full-price order value: mean $430 vs $490, t=-2.20, p=0.0277
+MANN-WHITNEY same comparison: U=3,043,324, p=0.0860
+ANOVA log order value across channels: F=1.21, p=0.3057
+CHI-SQUARE order status vs channel: skipped (single status: Delivered)
+BOOTSTRAP 95% CI mean order value: $433 - $486
+
+OLS: log_rev ~ disc + n_items + C(channel)
+================================================================================================
+                                   coef    std err          t      P>|t|      [0.025      0.975]
+------------------------------------------------------------------------------------------------
+Intercept                        3.9506      0.056     69.936      0.000       3.840       4.061
+C(channel)[T.Same Day]           0.0728      0.098      0.739      0.460      -0.120       0.266
+C(channel)[T.Second Class]       0.0521      0.067      0.782      0.434      -0.078       0.182
+C(channel)[T.Standard Class]    -0.0171      0.055     -0.308      0.758      -0.126       0.092
+disc                            -0.0093      0.001     -9.857      0.000      -0.011      -0.007
+n_items                          0.1489      0.003     47.350      0.000       0.143       0.155
+================================================================================================
+R-squared = 0.320
