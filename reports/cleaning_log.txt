@@ -1,0 +1,4 @@
+customers: age nulls filled with median (40)
+orders: removed 120 duplicate order_ids
+orders: capped 25 impossible discounts (>50%) to median
+order_items: dropped 15 rows with non-positive quantity
